@@ -66,7 +66,11 @@ int memcmp(const void* a, const void* b, size_t n) {
 const char* strerror(int err) {
     switch (err) {
         case ENOENT:       return "no such file";
+        case EIO:          return "input/output error";
+        case ENOEXEC:      return "not a valid program";
         case EBADF:        return "bad file descriptor";
+        case ECHILD:       return "no such child process";
+        case EAGAIN:       return "too many tasks, try again later";
         case ENOMEM:       return "out of memory";
         case EFAULT:       return "bad address";
         case EINVAL:       return "invalid argument";

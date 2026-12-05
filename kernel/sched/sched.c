@@ -21,11 +21,11 @@ static int next_id = 0;
 void task_reap(struct task* t) {
     if (!t || t == task_list) return;   // never reap the boot task
 
-    __asm__ volatile ("cli");           // timer walks this list; edit atomically
+    uint64_t flags = irq_save();           // timer walks this list; edit atomically
     struct task* p = task_list;
     while (p->next != t && p->next != task_list) p = p->next;
     if (p->next == t) p->next = t->next;   // splice t out
-    __asm__ volatile ("sti");
+    irq_restore(flags);
 
     uint64_t frames = 0;
     if (t->pml4 && t->pml4 != vmm_kernel_pml4())
@@ -49,6 +49,7 @@ void sched_init(void) {
     boot->kstack_top = tss_get_rsp0();
     boot->fpu = fpu_alloc_state();
     fd_table_init(boot->fds);
+    boot->parent = NULL;
     boot->next = boot;           // circle of one
     task_list = boot;
     current = boot;
@@ -92,6 +93,7 @@ struct task* task_create(void (*entry)(void)) {
     t->killed_by = -1;
     fd_table_init(t->fds);      // fd 0, 1, 2 -> console
     t->brk_start = t->brk = 0;
+    t->parent = current;        // the creator collects our exit code
 
     // append to the circular list (preserve creation order)
     struct task* p = task_list;
@@ -131,7 +133,8 @@ struct task* task_create_user(uint64_t entry, uint64_t pml4, uint64_t user_stack
     t->exit_code = 0;
     t->killed_by = -1;
     fd_table_init(t->fds);      // fd 0, 1, 2 -> console
-    t->brk_start = t->brk = 0;;
+    t->brk_start = t->brk = 0;
+    t->parent = current;        // the creator collects our exit code
 
     struct task* p = task_list;
     while (p->next != task_list) p = p->next;
@@ -207,16 +210,94 @@ struct task* sched_current(void) {
 }
 
 void task_exit_with(int code) {
+    __asm__ volatile ("cli");    // the task list must not change under us
     current->exit_code = code;
+
+    // Our children outlive us: hand them to the boot task, which reaps them.
+    struct task* p = task_list;
+    do {
+        if (p->parent == current) p->parent = task_list;
+        p = p->next;
+    } while (p != task_list);
+
+    // Wake our parent if it's waiting for us.
+    struct task* par = current->parent;
+    if (par && par->state == TASK_WAITING &&
+        (par->wait_id == -1 || par->wait_id == current->id))
+        par->state = TASK_READY;
+
     current->state = TASK_DONE;
     schedule();                  // switch away for good
-    for (;;) __asm__ volatile ("hlt");   // unreachable if others exist
+    // Only reached if nobody else could run right now (everyone sleeps or
+    // waits). Idle with interrupts ON: the next tick switches us away for good.
+    for (;;) __asm__ volatile ("sti; hlt");
 }
 
 // Kernel tasks end here when their entry function returns (task_entry.asm
 // and the safety-net return address call it with no arguments).
 void task_exit(void) {
     task_exit_with(0);
+}
+
+// A finished child of the current task matching pid (-1 = any), or NULL.
+// *exists says whether any matching child exists at all, finished or not.
+static struct task* find_done_child(int pid, int* exists) {
+    *exists = 0;
+    struct task* p = task_list;
+    do {
+        if (p->parent == current && (pid == -1 || p->id == pid)) {
+            *exists = 1;
+            if (p->state == TASK_DONE) return p;
+        }
+        p = p->next;
+    } while (p != task_list);
+    return NULL;
+}
+
+int task_wait(int pid, int* exit_code, int* killed_by) {
+    uint64_t flags = irq_save();
+    struct task* child;
+    int exists;
+    while (!(child = find_done_child(pid, &exists))) {
+        if (!exists) { irq_restore(flags); return -1; }   // nothing to wait for
+        current->wait_id = pid;
+        current->state = TASK_WAITING;      // off the CPU until a child exits
+        schedule();
+        if (current->state == TASK_WAITING) // nobody else could run:
+            __asm__ volatile ("sti; hlt; cli");   // idle until an interrupt
+    }
+    current->state = TASK_RUNNING;
+    int id = child->id;
+    *exit_code = child->exit_code;
+    *killed_by = child->killed_by;
+    irq_restore(flags);
+    task_reap(child);
+    return id;
+}
+
+// Tasks whose parent exited were handed to the boot task. It calls this
+// from its idle loop to free the ones that have finished.
+void sched_reap_orphans(void) {
+    if (current != task_list) return;
+    for (;;) {
+        uint64_t flags = irq_save();
+        struct task* p = task_list->next;
+        while (p != task_list && !(p->parent == task_list && p->state == TASK_DONE))
+            p = p->next;
+        irq_restore(flags);
+        if (p == task_list) return;           // none left
+        kprintf("[orphan task %d exited with code %d]\n", p->id, p->exit_code);
+        task_reap(p);
+    }
+}
+
+int sched_task_count(void) {
+    uint64_t flags = irq_save();
+    int n = 0;
+    struct task* p = task_list;
+    do { n++; p = p->next; } while (p != task_list);
+    irq_restore(flags);
+    return n;
 }
 
 void task_kill(int vector) {

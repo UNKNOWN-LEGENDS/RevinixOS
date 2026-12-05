@@ -14,6 +14,7 @@
 #include "../../userland/libc/include/errno.h"
 #include "../arch/x86_64/timer.h"
 #include "../drivers/rtc.h"
+#include "../fs/vfs.h"
 
 extern void syscall_entry(void);
 void set_gate_external(int vec, void* handler, uint8_t type_attr);
@@ -48,6 +49,16 @@ static int64_t sys_write(uint64_t fd, uint64_t ubuf, uint64_t count) {
 // Returns the new fd, or -ENOENT / -EFAULT / -ENAMETOOLONG / -EMFILE / -EINVAL.
 #define PATH_MAX 64
 
+// Accept "/NAME.EXT" and lowercase: FAT short names are uppercase and
+// looked up case-insensitively. Edits path in place, returns the name.
+static char* fat_name(char* path) {
+    char* name = path;
+    if (name[0] == '/') name++;
+    for (char* c = name; *c; c++)
+        if (*c >= 'a' && *c <= 'z') *c = (char)(*c - 'a' + 'A');
+    return name;
+}
+
 static int64_t sys_open(uint64_t upath, uint64_t flags) {
     if (flags != O_RDONLY) return -EINVAL;
 
@@ -55,12 +66,7 @@ static int64_t sys_open(uint64_t upath, uint64_t flags) {
     int len = strncpy_from_user(path, upath, PATH_MAX);
     if (len < 0) return len;
 
-    // Accept "/NAME.EXT" and lowercase: FAT short names are uppercase and
-    // looked up case-insensitively.
-    char* name = path;
-    if (name[0] == '/') name++;
-    for (char* c = name; *c; c++)
-        if (*c >= 'a' && *c <= 'z') *c = (char)(*c - 'a' + 'A');
+    char * name = fat_name(path);
 
     int err = 0;
     struct file* f = file_open(name, &err);
@@ -213,6 +219,66 @@ static int64_t sys_time(void) {
     return (int64_t)rtc_unix_time();
 }
 
+// SYS_SPAWN(path): load the program at `path` and start it as a child of
+// the caller. Returns the child's id, or -ENOENT (no such file), -ENOEXEC
+// (not a valid program, or no memory to load it), -EAGAIN (too many tasks),
+// -EFAULT / -ENAMETOOLONG (bad path), -ENOMEM, -EIO.
+#define MAX_TASKS 16        // every task costs ~17 KB of the 1 MB kernel heap
+
+struct task* spawn_user_process(const uint8_t* image, uint64_t size);   // main.c
+
+static int64_t sys_spawn(uint64_t upath) {
+    char path[PATH_MAX];
+    int len = strncpy_from_user(path, upath, PATH_MAX);
+    if (len < 0) return len;
+    char* name = fat_name(path);
+
+    if (sched_task_count() >= MAX_TASKS) return -EAGAIN;
+
+    struct vfs_file f;
+    if (vfs_open(name, &f) != 0) return -ENOENT;
+    uint8_t* image = (uint8_t*)kmalloc(f.size ? f.size : 1);
+    if (!image) return -ENOMEM;
+    if (vfs_read(&f, image, f.size) != (int)f.size) { kfree(image); return -EIO; }
+
+    struct task* child = spawn_user_process(image, f.size);   // parent = us
+    kfree(image);                       // elf_load copied what it needed
+    if (!child) return -ENOEXEC;
+    return child->id;
+}
+
+// No signals yet, but report a crash the Unix way: as the signal the CPU
+// exception would have raised (the shell will print e.g. "Segmentation fault").
+static int vector_to_signal(int vector) {
+    switch (vector) {
+        case 0: case 16: case 19: return 8;     // SIGFPE:  divide error, x87 / SIMD math
+        case 6:                   return 4;     // SIGILL:  invalid opcode
+        default:                  return 11;    // SIGSEGV: page fault, #GP, the rest
+    }
+}
+
+// SYS_WAIT(pid, status): wait until child `pid` (or any child, pid = -1)
+// exits, free it, and return its id. If status != NULL, store how it ended:
+//   exited normally:  (exit code & 0xFF) << 8
+//   killed by a fault: the signal number (low 7 bits)
+// -ECHILD if there's no such child of ours, -EFAULT for a bad status pointer.
+static int64_t sys_wait(uint64_t upid, uint64_t ustatus) {
+    int pid = (int)upid;
+    if (pid <= 0 && pid != -1) return -ECHILD;
+    if (ustatus && !user_range_ok(ustatus, sizeof(int), 1))   // check BEFORE waiting
+        return -EFAULT;
+
+    int code, killed;
+    int id = task_wait(pid, &code, &killed);    // sleeps until a child exits
+    if (id < 0) return -ECHILD;
+
+    if (ustatus) {
+        int status = (killed >= 0) ? vector_to_signal(killed) : (code & 0xFF) << 8;
+        if (copy_to_user(ustatus, &status, sizeof(status)) != 0) return -EFAULT;
+    }
+    return id;
+}
+
 // The C dispatcher. Reads the syscall number and args from the saved frame,
 // and writes the return value back into the frame's rax slot.
 void syscall_dispatch(struct interrupt_frame* frame) {
@@ -253,6 +319,12 @@ void syscall_dispatch(struct interrupt_frame* frame) {
             break;
         case SYS_TIME:
             ret = sys_time();
+            break;
+        case SYS_SPAWN:
+            ret = sys_spawn(a1);
+            break;
+        case SYS_WAIT:
+            ret = sys_wait(a1, a2);
             break;
         default:
             ret = -ENOSYS;

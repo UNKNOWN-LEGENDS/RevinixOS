@@ -217,12 +217,15 @@ static void cmd_run(char* args) {
     if (given == 0) { kprintf("usage: run <file> [file ...] (up to %d at once)\n", RUN_MAX); return; }
     if (n == 0) return;
 
-    for (;;) {                               // wait until every one has exited
-        int running = 0;
-        for (int i = 0; i < n; i++)
-            if (procs[i]->state != TASK_DONE) running = 1;
-        if (!running) break;
-        yield();
+    // Wait for each one in turn. task_wait takes the shell off the CPU until
+    // that program exits (no busy loop), then reaps it.
+    for (int i = 0; i < n; i++) {
+        int code, killed;
+        task_wait(procs[i]->id, &code, &killed);
+        if (killed >= 0)
+            kprintf("run: '%s' killed (%s)\n", names[i], exception_name(killed));
+        else
+            kprintf("run: '%s' exited with code %d\n", names[i], code);
     }
 
     for (int i = 0; i < n; i++) {
@@ -263,5 +266,6 @@ void shell_run(void) {
         }
         __asm__ volatile ("hlt");
         desktop_tick();         //taskbar clock current
+        sched_reap_orphans();       //programs whose parent exited without waiting
     }
 }

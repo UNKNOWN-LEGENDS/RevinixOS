@@ -25,5 +25,6 @@ unsigned sleep(unsigned seconds);     // always returns 0 (nothing can wake us e
 // Not POSIX, RevinixOS only:
 int      msleep(unsigned ms);         // sleep at least `ms` milliseconds
 long     uptime_ms(void);             // milliseconds since boot (10 ms steps)
+pid_t    spawn(const char* path);     //start a program as our child; returns its pid (wait for it with waitpid, <sys/wait.h>)
 
 #endif

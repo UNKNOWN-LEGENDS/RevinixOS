@@ -12,6 +12,8 @@
 #define SYS_SLEEP  8
 #define SYS_UPTIME 9
 #define SYS_TIME   10
+#define SYS_SPAWN 11
+#define SYS_WAIT 12
 
 // Raw syscall: rax = number, rdi/rsi/rdx = arguments, result in rax
 // (negative = -errno). The kernel preserves every other register.

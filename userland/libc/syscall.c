@@ -71,6 +71,19 @@ time_t time(time_t* t) {
     return now;
 }
 
+pid_t spawn(const char* path) {
+    return (pid_t)check(__syscall3(SYS_SPAWN, (long)path, 0, 0));
+}
+
+pid_t waitpid(pid_t pid, int* status, int options) {
+    if (options != 0) { errno = EINVAL; return -1; }    // no WNOHANG yet
+    return (pid_t)check(__syscall3(SYS_WAIT, pid, (long)status, 0));
+}
+
+pid_t wait(int* status) {
+    return waitpid(-1, status, 0);
+}
+
 void exit(int code) {
     __syscall3(SYS_EXIT, code, 0, 0);
     for (;;) { }                    // the kernel never returns here
