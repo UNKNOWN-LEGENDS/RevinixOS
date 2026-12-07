@@ -227,16 +227,6 @@ static void cmd_run(char* args) {
         else
             kprintf("run: '%s' exited with code %d\n", names[i], code);
     }
-
-    for (int i = 0; i < n; i++) {
-        int code   = procs[i]->exit_code;      // read before task_reap frees it
-        int killed = procs[i]->killed_by;
-        task_reap(procs[i]);
-        if (killed >= 0)
-            kprintf("run: '%s' killed (%s)\n", names[i], exception_name(killed));
-        else
-            kprintf("run: '%s' exited with code %d\n", names[i], code);
-    }
 }
 
 void shell_run(void) {
