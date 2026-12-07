@@ -14,7 +14,7 @@
 
 // These live in main.c; declare them so the shell can launch a process.
 extern struct fat32_fs g_fs;                       // the mounted filesystem (see main.c note)
-struct task* spawn_user_process(const uint8_t* image, uint64_t size);
+struct task* spawn_user_process(const uint8_t* image, uint64_t size, int argc, char* const argv[]);
 
 // --- tiny string helpers (no libc) ---
 static int str_eq(const char* a, const char* b) {
@@ -186,7 +186,8 @@ static struct task* start_program(const char* name) {
     if (vfs_read(&f, image, f.size) != (int)f.size) {
         kprintf("run: read error\n"); kfree(image); return NULL;
     }
-    struct task* proc = spawn_user_process(image, f.size);
+    char* argv[1] = { (char*)name };
+    struct task* proc = spawn_user_process(image, f.size, 1, argv);
     kfree(image);
     if (!proc) { kprintf("run: failed to start '%s'\n", name); return NULL; }
     kprintf("run: started '%s' (task %d)\n", name, proc->id);

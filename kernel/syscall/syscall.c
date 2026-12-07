@@ -219,20 +219,37 @@ static int64_t sys_time(void) {
     return (int64_t)rtc_unix_time();
 }
 
-// SYS_SPAWN(path): load the program at `path` and start it as a child of
-// the caller. Returns the child's id, or -ENOENT (no such file), -ENOEXEC
-// (not a valid program, or no memory to load it), -EAGAIN (too many tasks),
-// -EFAULT / -ENAMETOOLONG (bad path), -ENOMEM, -EIO.
+// SYS_SPAWN(path, argv): load the program at `path` and start it as a child
+// of the caller, with the arguments in argv (a NULL-terminated array of
+// strings, like main's). argv = NULL means just { path }.
+// Returns the child's id, or -ENOENT (no such file), -ENOEXEC (not a valid
+// program, or no memory to load it), -EAGAIN (too many tasks), -E2BIG (too
+// many / too long arguments), -EINVAL (empty argv), -EFAULT / -ENAMETOOLONG
+// (bad path or argv), -ENOMEM, -EIO.
 #define MAX_TASKS 16        // every task costs ~17 KB of the 1 MB kernel heap
 
-struct task* spawn_user_process(const uint8_t* image, uint64_t size);   // main.c
+struct task* spawn_user_process(const uint8_t* image, uint64_t size,
+                                int argc, char* const argv[]);   // main.c
 
-static int64_t sys_spawn(uint64_t upath) {
-    char path[PATH_MAX];
-    int len = strncpy_from_user(path, upath, PATH_MAX);
-    if (len < 0) return len;
-    char* name = fat_name(path);
+// Copy a user argv[] into the kernel: the strings packed into buf (which
+// holds USER_ARG_BYTES), ptrs[i] pointing at each. Returns argc or -errno.
+static int copy_argv_from_user(uint64_t uargv, char* buf, char** ptrs) {
+    int argc = 0;
+    uint64_t used = 0;
+    for (;;) {
+        uint64_t uptr;
+        if (copy_from_user(&uptr, uargv + (uint64_t)argc * 8, 8) != 0) return -EFAULT;
+        if (uptr == 0) return argc;                     // the NULL at the end
+        if (argc == USER_ARGS_MAX || used >= USER_ARG_BYTES) return -E2BIG;
+        int len = strncpy_from_user(buf + used, uptr, USER_ARG_BYTES - used);
+        if (len == -ENAMETOOLONG) return -E2BIG;        // ran out of room
+        if (len < 0) return len;
+        ptrs[argc++] = buf + used;
+        used += (uint64_t)len + 1;
+    }
+}
 
+static int64_t load_and_start(const char* name, int argc, char* const argv[]) {
     if (sched_task_count() >= MAX_TASKS) return -EAGAIN;
 
     struct vfs_file f;
@@ -241,10 +258,33 @@ static int64_t sys_spawn(uint64_t upath) {
     if (!image) return -ENOMEM;
     if (vfs_read(&f, image, f.size) != (int)f.size) { kfree(image); return -EIO; }
 
-    struct task* child = spawn_user_process(image, f.size);   // parent = us
+    struct task* child = spawn_user_process(image, f.size, argc, argv);   // parent = us
     kfree(image);                       // elf_load copied what it needed
     if (!child) return -ENOEXEC;
     return child->id;
+}
+
+static int64_t sys_spawn(uint64_t upath, uint64_t uargv) {
+    char path[PATH_MAX];
+    int len = strncpy_from_user(path, upath, PATH_MAX);
+    if (len < 0) return len;
+    char* name = fat_name(path);
+
+    // Copy the arguments in now: the child's stack is built from this copy,
+    // never from the caller's memory.
+    char* argv[USER_ARGS_MAX];
+    char* argbuf = (char*)kmalloc(USER_ARG_BYTES);
+    if (!argbuf) return -ENOMEM;
+    int argc = 1;
+    argv[0] = name;                     // argv = NULL: just the program name
+    if (uargv) argc = copy_argv_from_user(uargv, argbuf, argv);
+
+    int64_t ret;
+    if (argc < 0)       ret = argc;
+    else if (argc == 0) ret = -EINVAL;  // every program gets at least argv[0]
+    else                ret = load_and_start(name, argc, argv);
+    kfree(argbuf);
+    return ret;
 }
 
 // No signals yet, but report a crash the Unix way: as the signal the CPU
@@ -321,7 +361,7 @@ void syscall_dispatch(struct interrupt_frame* frame) {
             ret = sys_time();
             break;
         case SYS_SPAWN:
-            ret = sys_spawn(a1);
+            ret = sys_spawn(a1, a2);
             break;
         case SYS_WAIT:
             ret = sys_wait(a1, a2);

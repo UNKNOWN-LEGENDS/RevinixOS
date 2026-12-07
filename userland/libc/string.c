@@ -67,6 +67,7 @@ const char* strerror(int err) {
     switch (err) {
         case ENOENT:       return "no such file";
         case EIO:          return "input/output error";
+        case E2BIG:        return "argument list too long";
         case ENOEXEC:      return "not a valid program";
         case EBADF:        return "bad file descriptor";
         case ECHILD:       return "no such child process";

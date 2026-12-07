@@ -114,7 +114,50 @@ extern uint8_t user_program_end[];
 
 struct fat32_fs g_fs;
 
-struct task* spawn_user_process(const uint8_t* image, uint64_t size) {
+// Lay out argc/argv at the top of a new program's stack, the way the System V
+// ABI does at process start (crt0 reads it from there):
+//
+//   rsp ->  argc
+//           argv[0] ... argv[argc-1]    pointers to the strings further up
+//           NULL                        end of argv
+//           NULL                        end of envp (no environment yet)
+//           ...the strings...           up to USER_STACK_TOP
+//
+// Everything goes in the top stack page, written through the HHDM (the new
+// address space isn't the one in CR3). Returns the starting rsp (16-byte
+// aligned), or 0 if the arguments don't fit in the page.
+static uint64_t push_args(uint64_t pml4, int argc, char* const argv[]) {
+    uint64_t page  = USER_STACK_TOP - 4096;
+    uint8_t* kpage = (uint8_t*)phys_to_virt(vmm_get_phys_in(pml4, page));
+    uint64_t sp    = USER_STACK_TOP;
+    uint64_t uptr[USER_ARGS_MAX];
+
+    if (argc < 1 || argc > USER_ARGS_MAX) return 0;
+    for (int i = argc - 1; i >= 0; i--) {          // strings, last one highest
+        uint64_t len = 0;
+        while (argv[i][len]) len++;
+        len++;                                      // the NUL
+        if (sp - page < len) return 0;
+        sp -= len;
+        for (uint64_t b = 0; b < len; b++) kpage[sp - page + b] = (uint8_t)argv[i][b];
+        uptr[i] = sp;                               // where the program will see it
+    }
+
+    uint64_t words = 1 + (uint64_t)argc + 2;       // argc, argv[], 2 x NULL
+    sp &= ~15ull;
+    if (words & 1) sp -= 8;                         // so rsp ends 16-byte aligned
+    if (sp - page < words * 8) return 0;
+    sp -= words * 8;
+
+    uint64_t* w = (uint64_t*)(kpage + (sp - page));
+    w[0] = (uint64_t)argc;
+    for (int i = 0; i < argc; i++) w[1 + i] = uptr[i];
+    w[1 + argc] = 0;                                // argv[argc] = NULL
+    w[2 + argc] = 0;                                // envp[0]    = NULL
+    return sp;
+}
+
+struct task* spawn_user_process(const uint8_t* image, uint64_t size, int argc, char* const argv[]) {
     uint64_t pml4 = vmm_create_address_space();
     uint64_t image_end;
     uint64_t entry = elf_load(pml4, image, size, &image_end);
@@ -138,12 +181,18 @@ struct task* spawn_user_process(const uint8_t* image, uint64_t size) {
         for (int i = 0; i < 4096; i++) p[i] = 0;
         vmm_map_page_in(pml4, a, f, PAGE_WRITABLE | PAGE_USER | vmm_nx());
     }
+    uint64_t user_sp = push_args(pml4, argc, argv);
+    if (!user_sp) {
+        kprintf("spawn: arguments don't fit on the stack\n");
+        vmm_destroy_address_space(pml4);
+        return NULL;
+    }
 
     // Create the task and set its heap in one go, with interrupts off: the
     // task is runnable the moment it exists, and must never run (and call
     // brk) before brk_start is set.
     uint64_t flags = irq_save();
-    struct task* t = task_create_user(entry, pml4, USER_STACK_TOP);
+    struct task* t = task_create_user(entry, pml4, user_sp);
     t->brk_start = t->brk = (image_end + 4095) & ~4095ull;   // heap starts empty
     irq_restore(flags);
     return t;

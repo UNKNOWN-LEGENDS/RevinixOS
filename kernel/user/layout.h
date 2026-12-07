@@ -24,4 +24,10 @@
 #define USER_STACK_BOTTOM  (USER_STACK_TOP - USER_STACK_PAGES * 0x1000ull)
 #define USER_STACK_GUARD   (USER_STACK_BOTTOM - 0x1000ull)
 
+// Program arguments (argv) are copied to the top stack page at start-up.
+// These limits keep them inside that one page: 2048 bytes of strings plus
+// (32 + 3) 8-byte words of pointers is well under 4096.
+#define USER_ARGS_MAX      32                        // argv[0] included
+#define USER_ARG_BYTES     2048                      // all strings, NULs included
+
 #endif

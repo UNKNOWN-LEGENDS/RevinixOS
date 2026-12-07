@@ -26,5 +26,7 @@ unsigned sleep(unsigned seconds);     // always returns 0 (nothing can wake us e
 int      msleep(unsigned ms);         // sleep at least `ms` milliseconds
 long     uptime_ms(void);             // milliseconds since boot (10 ms steps)
 pid_t    spawn(const char* path);     //start a program as our child; returns its pid (wait for it with waitpid, <sys/wait.h>)
+pid_t    spawnv(const char* path, char* const argv[]);   // ...with arguments:
+                                      // argv is NULL-terminated, argv[0] = its name
 
 #endif

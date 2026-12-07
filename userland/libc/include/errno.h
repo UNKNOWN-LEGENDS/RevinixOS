@@ -7,6 +7,7 @@ extern int errno;
 #define ENOENT        2
 #define EIO           5
 #define ENOEXEC       8
+#define E2BIG         7
 #define EBADF         9
 #define ECHILD       10
 #define EAGAIN       11

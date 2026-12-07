@@ -71,8 +71,12 @@ time_t time(time_t* t) {
     return now;
 }
 
+pid_t spawnv(const char* path, char* const argv[]) {
+    return (pid_t)check(__syscall3(SYS_SPAWN, (long)path, (long)argv, 0));
+}
+
 pid_t spawn(const char* path) {
-    return (pid_t)check(__syscall3(SYS_SPAWN, (long)path, 0, 0));
+    return spawnv(path, 0);           // argv = just { path }
 }
 
 pid_t waitpid(pid_t pid, int* status, int options) {
