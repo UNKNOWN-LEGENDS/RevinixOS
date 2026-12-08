@@ -104,8 +104,11 @@ int fat32_read_file(const struct fat32_fs* fs, const struct fat32_file* file, ui
 
 // Read up to n bytes starting at byte `offset`. Returns bytes read (0 at end
 // of file) or -1 on error.
-int fat32_read_at(const struct fat32_fs* fs, const struct fat32_file* file,
-                  uint32_t offset, uint8_t* buf, uint32_t n);
+int fat32_read_at(const struct fat32_fs* fs, const struct fat32_file* file, uint32_t offset, uint8_t* buf, uint32_t n);
+
+// 1 if dev holds a FAT32 volume whose label is exactly `label` (e.g. the
+// "REVINIX" that `mkfs.vfat -n REVINIX` writes), 0 otherwise.
+int fat32_has_label(struct block_device* dev, const char* label);
 
 // Read + validate the boot sector, fill in geometry. Returns 0 on success.
 int fat32_init(struct fat32_fs* fs, struct block_device* dev);

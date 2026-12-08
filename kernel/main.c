@@ -291,16 +291,27 @@ void kmain(uint64_t mb2_magic, uint64_t mb2_info) {
     }
 #endif
 
-    // Pick the device the root filesystem lives on: the RAM disk GRUB loaded
-    // (works on any machine GRUB can boot), otherwise the ATA disk (QEMU).
+    // Pick the device the root filesystem lives on:
+    //  1. the ATA disk, if it holds OUR volume (FAT32 labelled REVINIX). In
+    //     QEMU that's disk.img, so whatever we write survives a reboot.
+    //  2. otherwise the RAM disk GRUB loaded (works on any machine GRUB can
+    //     boot; writes are lost at reboot).
+    //  3. otherwise the ATA disk, read-only.
+    // ATA writes are switched on only in case 1: the kernel never writes to
+    // a disk unless it carries the volume we made ourselves.
     // static: g_fs keeps a pointer to it for as long as the system runs.
     static struct block_device root_dev;
     int dev_ok = 0;
+    if (disk_ok && ata_blockdev(&root_dev) == 0 && fat32_has_label(&root_dev, "REVINIX")) {
+        ata_allow_writes(1);
+        dev_ok = 1;
+        kprintf("fs: ATA disk holds the REVINIX volume - writes enabled\n");
+    }
     uint64_t mod_phys, mod_size;
-    if (pmm_boot_module(&mod_phys, &mod_size) == 0)
+    if (!dev_ok && pmm_boot_module(&mod_phys, &mod_size) == 0)
         dev_ok = (ramdisk_init(&root_dev, mod_phys, mod_size) == 0);
     if (!dev_ok && disk_ok)
-        dev_ok = (ata_blockdev(&root_dev) == 0);
+        dev_ok = (ata_blockdev(&root_dev) == 0);   // not ours: ata_write stays off
 
     if (dev_ok) kprintf("fs: root device is %s\n", root_dev.name);
     else        kprintf("fs: no root device (no RAM disk module, no ATA disk)\n");

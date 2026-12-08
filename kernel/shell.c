@@ -48,6 +48,7 @@ static void cmd_help(void) {
     kprintf("  dmesg           show the kernel log (boot messages)\n");
     kprintf("  mouse           show mouse position, buttons and packet count\n");
     kprintf("  rsh             start the user shell (SHELL.ELF) again\n");
+    kprintf("  blktest         test writing to the disk (uses one spare sector)\n");
     kprintf("  help            show this message\n");
 }
 
@@ -178,6 +179,56 @@ static void cmd_cat(const char* name) {
     kfree(buf);
 }
 
+// blktest: try block_write() on the root device. It uses the last reserved
+// sector of the FAT32 volume, which nothing else uses, and leaves a run
+// counter there: on a disk whose writes persist (the ATA disk in QEMU) the
+// count survives a reboot; on the RAM disk it's back to 0 after a reboot.
+#define BLKTEST_MAGIC "RVXBLKT"             // 7 chars + NUL = 8 bytes
+
+static int same_sector(const uint8_t* a, const uint8_t* b) {
+    for (int i = 0; i < BLOCK_SECTOR_SIZE; i++) if (a[i] != b[i]) return 0;
+    return 1;
+}
+
+static void cmd_blktest(void) {
+    static uint8_t buf[BLOCK_SECTOR_SIZE], back[BLOCK_SECTOR_SIZE];  // off the stack
+    struct block_device* dev = g_fs.dev;
+    if (!vfs_is_mounted() || !dev) { kprintf("blktest: no filesystem mounted\n"); return; }
+    if (g_fs.fat_start_lba < 16) { kprintf("blktest: no spare reserved sector\n"); return; }
+    uint32_t s = g_fs.fat_start_lba - 1;    // last reserved sector, before the FAT
+
+    kprintf("blktest: device %s (%s), scratch sector %d\n",
+            dev->name, dev->write ? "has a write op" : "read-only", (int)s);
+    if (block_read(dev, s, 1, buf) != 0) { kprintf("blktest: read FAILED\n"); return; }
+
+    uint32_t runs = 0;
+    const char* magic = BLKTEST_MAGIC;
+    int has_magic = 1;
+    for (int i = 0; i < 8; i++) if (buf[i] != (uint8_t)magic[i]) has_magic = 0;
+    if (has_magic) runs = *(uint32_t*)(buf + 8);
+    kprintf("blktest: this test ran %d time(s) before on this disk\n", (int)runs);
+
+    // 1. a pattern goes out and comes back unchanged
+    for (int i = 0; i < BLOCK_SECTOR_SIZE; i++) buf[i] = (uint8_t)(i ^ 0xA5);
+    int ok = block_write(dev, s, 1, buf) == 0 && block_read(dev, s, 1, back) == 0
+             && same_sector(buf, back);
+    kprintf("blktest: write + read back a pattern ...... %s\n", ok ? "ok" : "FAILED");
+
+    // 2. leave the counter for next time
+    for (int i = 0; i < BLOCK_SECTOR_SIZE; i++) buf[i] = 0;
+    for (int i = 0; i < 8; i++) buf[i] = (uint8_t)magic[i];
+    *(uint32_t*)(buf + 8) = runs + 1;
+    ok = block_write(dev, s, 1, buf) == 0 && block_read(dev, s, 1, back) == 0
+         && same_sector(buf, back);
+    kprintf("blktest: store run counter %d .............. %s\n", (int)(runs + 1), ok ? "ok" : "FAILED");
+
+    // 3. writes outside the device are refused before reaching the driver
+    ok = block_write(dev, dev->sectors, 1, buf) != 0 &&
+         block_write(dev, dev->sectors - 1, 2, buf) != 0 &&
+         block_write(dev, s, 0, buf) != 0;
+    kprintf("blktest: out-of-range writes refused ...... %s\n", ok ? "ok" : "FAILED");
+}
+
 // Load one program and start it. Returns its task, or NULL on failure.
 static struct task* start_program(const char* name) {
     struct vfs_file f;
@@ -282,6 +333,7 @@ void shell_run(void) {
             else if (str_eq(line, "dmesg")) cmd_dmesg();
             else if (str_eq(line, "mouse")) cmd_mouse();
             else if (str_eq(line, "rsh")) run_user_shell();
+            else if (str_eq(line, "blktest")) cmd_blktest();
             else kprintf("unknown command: '%s' (try 'help')\n", line);
 
             kprintf("$ ");

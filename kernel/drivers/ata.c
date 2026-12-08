@@ -223,11 +223,27 @@ static int ata_block_read(struct block_device* dev, uint64_t lba, uint32_t count
     return 0;
 }
 
+// Same split for writes. ata_write() still refuses unless ata_allow_writes(1)
+// was called: having a write op doesn't mean writes are switched on.
+static int ata_block_write(struct block_device* dev, uint64_t lba, uint32_t count, const void* buf) {
+    (void)dev;
+    const uint8_t* p = (const uint8_t*)buf;
+    while (count > 0) {
+        uint8_t n = count > 255 ? 255 : (uint8_t)count;
+        if (ata_write((uint32_t)lba, n, p) != 0) return -1;
+        lba   += n;
+        count -= n;
+        p     += (uint32_t)n * ATA_SECTOR_SIZE;
+    }
+    return 0;
+}
+
 int ata_blockdev(struct block_device* out) {
     if (!ata_present) return -1;
     out->name    = "ata0";
     out->sectors = ata_sectors;
     out->read    = ata_block_read;
+    out->write   = ata_block_write;
     out->priv    = 0;
     return 0;
 }

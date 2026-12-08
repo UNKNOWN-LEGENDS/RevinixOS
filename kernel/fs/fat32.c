@@ -88,6 +88,23 @@ int fat32_dir_entry(const struct fat32_fs* fs, uint32_t index, struct fat32_entr
     return 0;
 }
 
+int fat32_has_label(struct block_device* dev, const char* label) {
+    uint8_t sector[ATA_SECTOR_SIZE];
+    if (block_read(dev, 0, 1, sector) != 0) return 0;
+    if (sector[510] != 0x55 || sector[511] != 0xAA) return 0;
+
+    const struct fat32_bpb* bpb = (const struct fat32_bpb*)sector;
+    if (bpb->root_entry_count != 0 || bpb->fat_size_16 != 0) return 0;   // not FAT32
+    if (bpb->boot_signature != 0x29) return 0;     // no extended BPB = no label field
+
+    int i = 0;                                     // label is space-padded to 11
+    for (; label[i] && i < 11; i++)
+        if (bpb->volume_label[i] != (uint8_t)label[i]) return 0;
+    for (; i < 11; i++)
+        if (bpb->volume_label[i] != ' ') return 0;
+    return 1;
+}
+
 int fat32_init(struct fat32_fs* fs, struct block_device* dev) {
     uint8_t sector[ATA_SECTOR_SIZE];
     fs->dev = dev;
