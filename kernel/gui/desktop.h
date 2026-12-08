@@ -5,8 +5,12 @@
 // console into the terminal window. Needs gfx_init() to have succeeded.
 void desktop_init(void);
 
-// Call often (e.g. from the shell's idle loop): redraws the taskbar clock
+// Call often: moves the mouse cursor, and redraws the taskbar clock
 // whenever the second changes. Does nothing in text mode.
 void desktop_tick(void);
+
+// Entry point of the desktop's own kernel task (start it with task_create):
+// calls desktop_tick 50 times a second, forever.
+void desktop_task(void);
 
 #endif

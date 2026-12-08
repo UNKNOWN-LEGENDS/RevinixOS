@@ -213,12 +213,21 @@ void task_exit_with(int code) {
     __asm__ volatile ("cli");    // the task list must not change under us
     current->exit_code = code;
 
-    // Our children outlive us: hand them to the boot task, which reaps them.
+    // Our children outlive us: hand them to the boot task ("init"), which
+    // reaps them. If one has already finished, init must hear about it now:
+    // that child will never exit again to wake it.
+    struct task* init = task_list;
+    int finished_orphan = 0;
     struct task* p = task_list;
     do {
-        if (p->parent == current) p->parent = task_list;
+        if (p->parent == current) {
+            p->parent = init;
+            if (p->state == TASK_DONE) finished_orphan = 1;
+        }
         p = p->next;
     } while (p != task_list);
+    if (finished_orphan && init->state == TASK_WAITING && init->wait_id == -1)
+        init->state = TASK_READY;
 
     // Wake our parent if it's waiting for us.
     struct task* par = current->parent;

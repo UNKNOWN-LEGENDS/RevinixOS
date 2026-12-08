@@ -4,6 +4,9 @@
 #include "../gfx/font.h"
 #include "../drivers/rtc.h"
 #include "../drivers/mouse.h"
+#include "../sched/sched.h"
+#include "../arch/x86_64/irqflags.h"
+#include "../arch/x86_64/timer.h"
 
 #define TASKBAR_H   36
 #define TITLEBAR_H  28
@@ -129,4 +132,17 @@ void desktop_tick(void) {
     if (t.second == last_second) return;
     last_second = t.second;
     draw_clock(&t);
+}
+
+// The desktop gets its own task so the clock and the mouse cursor keep
+// moving whatever the shell is doing (waiting for a program, or running
+// one). Interrupts are off while it draws, so a program's output can't be
+// drawn in the middle of a clock update.
+void desktop_task(void) {
+    for (;;) {
+        uint64_t flags = irq_save();
+        desktop_tick();
+        irq_restore(flags);
+        task_sleep_until(get_ticks() + 2);      // 20 ms: 50 updates a second
+    }
 }

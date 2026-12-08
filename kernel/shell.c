@@ -47,6 +47,7 @@ static void cmd_help(void) {
     kprintf("  clear           clear the screen\n");
     kprintf("  dmesg           show the kernel log (boot messages)\n");
     kprintf("  mouse           show mouse position, buttons and packet count\n");
+    kprintf("  rsh             start the user shell (SHELL.ELF) again\n");
     kprintf("  help            show this message\n");
 }
 
@@ -230,9 +231,38 @@ static void cmd_run(char* args) {
     }
 }
 
+// Start the user shell and be its parent until it exits. Meanwhile the boot
+// task does what init does on Unix: it adopts orphans (programs whose parent
+// exited without waiting) and reaps each one the moment it finishes.
+static void run_user_shell(void) {
+    struct task* sh = start_program("SHELL.ELF");
+    if (!sh) {
+        kprintf("init: no user shell, staying in the kernel shell\n");
+        return;
+    }
+    int sh_id = sh->id;
+    for (;;) {
+        int code, killed;
+        int id = task_wait(-1, &code, &killed);    // any child: rsh or an orphan
+        if (id < 0) return;                         // no children at all
+        if (id != sh_id) {
+            kprintf("[orphan task %d exited with code %d]\n", id, code);
+            continue;
+        }
+        if (killed >= 0)
+            kprintf("init: rsh crashed (%s)\n", exception_name(killed));
+        else
+            kprintf("init: rsh exited with code %d\n", code);
+        return;
+    }
+}
+
 void shell_run(void) {
     char line[128];
-    kprintf("\nRevinixOS shell. Type 'help'.\n");
+    task_create(desktop_task);          // clock + mouse, in their own task
+    run_user_shell();                   // returns when rsh exits or crashes
+
+    kprintf("\nRevinixOS kernel debug shell. Type 'help', or 'rsh' for the user shell.\n");
     kprintf("$ ");
 
     for (;;) {
@@ -251,12 +281,12 @@ void shell_run(void) {
             else if (str_eq(line, "hexdump")) cmd_hexdump(arg);
             else if (str_eq(line, "dmesg")) cmd_dmesg();
             else if (str_eq(line, "mouse")) cmd_mouse();
+            else if (str_eq(line, "rsh")) run_user_shell();
             else kprintf("unknown command: '%s' (try 'help')\n", line);
 
             kprintf("$ ");
         }
         __asm__ volatile ("hlt");
-        desktop_tick();         //taskbar clock current
         sched_reap_orphans();       //programs whose parent exited without waiting
     }
 }
