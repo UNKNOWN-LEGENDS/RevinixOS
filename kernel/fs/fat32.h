@@ -76,6 +76,18 @@ struct fat32_dirent {
 // Debug: read the root directory and print every 8.3 filename found.
 void fat32_list_root(const struct fat32_fs* fs);
 
+// One visible entry of the root directory.
+struct fat32_entry {
+    char     name[13];        // "NAME.EXT", NUL-terminated
+    uint8_t  is_dir;          // 1 for a subdirectory
+    uint32_t size;            // bytes (0 for a directory)
+};
+
+// The index-th visible entry of the root directory (deleted entries, long-
+// name fragments and the volume label don't count). Returns 1 and fills
+// *out if it exists, 0 if the directory has fewer entries, -1 on a read error.
+int fat32_dir_entry(const struct fat32_fs* fs, uint32_t index, struct fat32_entry* out);
+
 // Result of a successful directory lookup.
 struct fat32_file {
     uint32_t start_cluster;   // first cluster of the file's data

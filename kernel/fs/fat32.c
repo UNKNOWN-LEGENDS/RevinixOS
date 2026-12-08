@@ -55,6 +55,39 @@ void fat32_list_root(const struct fat32_fs* fs) {
     }
 }
 
+int fat32_dir_entry(const struct fat32_fs* fs, uint32_t index, struct fat32_entry* out) {
+    uint32_t cluster = fs->root_cluster;
+    uint32_t seen = 0;
+    int guard = 0;
+
+    while (cluster >= 2 && cluster < FAT32_EOC) {
+        uint32_t lba = fs->data_start_lba + (cluster - 2) * fs->sectors_per_cluster;
+
+        for (uint32_t s = 0; s < fs->sectors_per_cluster; s++) {
+            uint8_t sector[ATA_SECTOR_SIZE];
+            if (block_read(fs->dev, lba + s, 1, sector) != 0) return -1;
+
+            struct fat32_dirent* e = (struct fat32_dirent*)sector;
+            for (uint32_t i = 0; i < ATA_SECTOR_SIZE / 32; i++, e++) {
+                if (e->name[0] == DIRENT_END)     return 0;     // no more entries
+                if (e->name[0] == DIRENT_DELETED) continue;
+                if (e->attr == FAT_ATTR_LFN)      continue;
+                if (e->attr & FAT_ATTR_VOLUME_ID) continue;
+                if (seen++ != index)              continue;     // not this one yet
+
+                fat32_format_name(e->name, out->name);
+                out->is_dir = (e->attr & FAT_ATTR_DIRECTORY) ? 1 : 0;
+                out->size   = out->is_dir ? 0 : e->size;
+                return 1;
+            }
+        }
+
+        cluster = fat32_next_cluster(fs, cluster);
+        if (++guard > 64) return -1;          // a broken (looping) cluster chain
+    }
+    return 0;
+}
+
 int fat32_init(struct fat32_fs* fs, struct block_device* dev) {
     uint8_t sector[ATA_SECTOR_SIZE];
     fs->dev = dev;

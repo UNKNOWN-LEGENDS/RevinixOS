@@ -39,4 +39,8 @@ int vfs_read(struct vfs_file* f, uint8_t* buf, uint32_t buf_size);
 // of file) or -1 on error.
 int vfs_read_at(struct vfs_file* f, uint32_t offset, uint8_t* buf, uint32_t n);
 
+// The index-th entry of the mounted filesystem's root directory. Returns 1
+// and fills *out, 0 past the last entry, -1 on error / nothing mounted.
+int vfs_readdir(uint32_t index, struct fat32_entry* out);
+
 #endif

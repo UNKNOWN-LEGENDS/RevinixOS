@@ -44,12 +44,18 @@ int fd_close(struct file** fds, int64_t fd) {
 struct file* file_open(const char* name, int* err) {
     struct file* f = (struct file*)kmalloc(sizeof(struct file));
     if (!f) { *err = -ENOENT; return 0; }
+    f->offset = 0;
+
+    // The root directory: "/" (which fat_name turns into "") or "."
+    if (name[0] == '\0' || (name[0] == '.' && name[1] == '\0')) {
+        f->kind = FILE_DIR;
+        return f;
+    }
     if (vfs_open(name, &f->vf) != 0) {
         kfree(f);
         *err = -ENOENT;
         return 0;
     }
-    f->kind   = FILE_VFS;
-    f->offset = 0;
+    f->kind = FILE_VFS;
     return f;
 }

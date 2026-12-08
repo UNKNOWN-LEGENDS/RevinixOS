@@ -49,3 +49,8 @@ int vfs_read_at(struct vfs_file* f, uint32_t offset, uint8_t* buf, uint32_t n) {
     if (!f->valid || !f->ops || !f->ops->read_at) return -1;
     return f->ops->read_at(f, offset, buf, n);
 }
+
+int vfs_readdir(uint32_t index, struct fat32_entry* out) {
+    if (!mounted) return -1;
+    return fat32_dir_entry(&mounted_fs, index, out);
+}

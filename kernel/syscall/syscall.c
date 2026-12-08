@@ -60,7 +60,7 @@ static char* fat_name(char* path) {
 }
 
 static int64_t sys_open(uint64_t upath, uint64_t flags) {
-    if (flags != O_RDONLY) return -EINVAL;
+    if (flags & ~(uint64_t)O_DIRECTORY) return -EINVAL;
 
     char path[PATH_MAX];
     int len = strncpy_from_user(path, upath, PATH_MAX);
@@ -71,6 +71,11 @@ static int64_t sys_open(uint64_t upath, uint64_t flags) {
     int err = 0;
     struct file* f = file_open(name, &err);
     if (!f) return err;
+
+    if ((flags & O_DIRECTORY) && f->kind != FILE_DIR) {   // opendir() of a file
+        kfree(f);
+        return -ENOTDIR;
+    }
 
     int fd = fd_install(sched_current()->fds, f);
     if (fd < 0) kfree(f);                  // table full: don't leak the file
@@ -125,6 +130,7 @@ static int64_t sys_read(uint64_t fd, uint64_t ubuf, uint64_t count) {
     struct file* f = fd_get(sched_current()->fds, (int64_t)fd);
     if (!f) return -EBADF;
     if (f->kind == FILE_CONSOLE) return console_read(ubuf, count);
+    if (f->kind == FILE_DIR) return -EISDIR;                // use readdir
     if (count > WRITE_MAX) count = WRITE_MAX;
     if (!user_range_ok(ubuf, count, 1)) return -EFAULT;     // must be WRITABLE
 
@@ -319,6 +325,34 @@ static int64_t sys_wait(uint64_t upid, uint64_t ustatus) {
     return id;
 }
 
+// SYS_READDIR(fd, ent): fill *ent with the next entry of the directory open
+// on fd. Returns 1 (got one), 0 (no more entries), or -EBADF / -ENOTDIR /
+// -EFAULT / -EIO.
+static int64_t sys_readdir(uint64_t fd, uint64_t uent) {
+    struct file* f = fd_get(sched_current()->fds, (int64_t)fd);
+    if (!f) return -EBADF;
+    if (f->kind != FILE_DIR) return -ENOTDIR;
+    if (!user_range_ok(uent, sizeof(struct dirent_abi), 1)) return -EFAULT;
+
+    struct fat32_entry e;
+    int r = vfs_readdir(f->offset, &e);
+    if (r < 0)  return -EIO;
+    if (r == 0) return 0;                               // past the last entry
+
+    // Zero the whole struct first: the padding and the unused end of name[]
+    // would otherwise carry old kernel stack bytes out to the program.
+    struct dirent_abi out;
+    uint8_t* raw = (uint8_t*)&out;
+    for (uint64_t i = 0; i < sizeof(out); i++) raw[i] = 0;
+    out.size = e.size;
+    out.type = e.is_dir ? DT_DIR : DT_REG;
+    for (int i = 0; i < 12 && e.name[i]; i++) out.name[i] = e.name[i];
+
+    if (copy_to_user(uent, &out, sizeof(out)) != 0) return -EFAULT;
+    f->offset++;
+    return 1;
+}
+
 // The C dispatcher. Reads the syscall number and args from the saved frame,
 // and writes the return value back into the frame's rax slot.
 void syscall_dispatch(struct interrupt_frame* frame) {
@@ -365,6 +399,9 @@ void syscall_dispatch(struct interrupt_frame* frame) {
             break;
         case SYS_WAIT:
             ret = sys_wait(a1, a2);
+            break;
+        case SYS_READDIR:
+            ret = sys_readdir(a1, a2);
             break;
         default:
             ret = -ENOSYS;

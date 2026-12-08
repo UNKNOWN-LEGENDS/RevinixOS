@@ -74,6 +74,8 @@ const char* strerror(int err) {
         case EAGAIN:       return "too many tasks, try again later";
         case ENOMEM:       return "out of memory";
         case EFAULT:       return "bad address";
+        case ENOTDIR:      return "not a directory";
+        case EISDIR:       return "is a directory";
         case EINVAL:       return "invalid argument";
         case EMFILE:       return "too many open files";
         case ENAMETOOLONG: return "name too long";

@@ -15,8 +15,22 @@
 #define SYS_TIME 10
 #define SYS_SPAWN 11
 #define SYS_WAIT 12
+#define SYS_READDIR 13
 
 #define O_RDONLY 0      // the only open() mode for now (FAT32 is read-only)
+
+#define O_DIRECTORY 0x10000   // fail with ENOTDIR unless it's a directory (Linux value)
+
+// What SYS_READDIR fills in. Must match struct dirent in
+// userland/libc/include/dirent.h byte for byte.
+struct dirent_abi {
+    uint32_t size;          // file size in bytes (0 for a directory)
+    uint8_t  type;          // DT_REG or DT_DIR
+    uint8_t  pad[3];
+    char     name[56];      // NUL-terminated
+};
+#define DT_DIR 4            // d_type values (same as Linux)
+#define DT_REG 8
 
 // Error codes, returned to user programs as negative numbers (Linux style).
 #define EBADF 9
