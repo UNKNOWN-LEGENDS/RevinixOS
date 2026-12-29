@@ -46,6 +46,11 @@ struct fat32_fs {
     uint32_t bytes_per_sector;
     uint32_t root_cluster;
     struct block_device* dev;
+    uint32_t num_fats;
+    uint32_t fat_size;
+    uint32_t total_clusters;
+    uint32_t fsinfo_lba;
+    uint32_t next_free;
 };
 
 uint32_t fat32_next_cluster(const struct fat32_fs* fs, uint32_t cluster);
@@ -90,8 +95,10 @@ int fat32_dir_entry(const struct fat32_fs* fs, uint32_t index, struct fat32_entr
 
 // Result of a successful directory lookup.
 struct fat32_file {
-    uint32_t start_cluster;   // first cluster of the file's data
+    uint32_t start_cluster;   // first cluster of the file's data (0 = empty file)
     uint32_t size;            // exact file size in bytes
+    uint32_t dir_lba;         // where its directory entry is: sector...
+    uint32_t dir_off;         // ...and byte offset inside it (to update size etc.)
 };
 
 // Find an 8.3 file by name (uppercase "NAME.EXT") in the root directory.
@@ -109,6 +116,13 @@ int fat32_read_at(const struct fat32_fs* fs, const struct fat32_file* file, uint
 // 1 if dev holds a FAT32 volume whose label is exactly `label` (e.g. the
 // "REVINIX" that `mkfs.vfat -n REVINIX` writes), 0 otherwise.
 int fat32_has_label(struct block_device* dev, const char* label);
+
+// Write n bytes into the file at byte `offset` (at most its current size:
+// no holes), allocating and linking new clusters when it grows. Updates
+// file->size / start_cluster and the directory entry (size, start cluster,
+// modification time). Returns n, or -ENOSPC (disk full), -EFBIG, -EINVAL, -EIO.
+int fat32_write_at(struct fat32_fs* fs, struct fat32_file* file,
+                   uint32_t offset, const uint8_t* buf, uint32_t n);
 
 // Read + validate the boot sector, fill in geometry. Returns 0 on success.
 int fat32_init(struct fat32_fs* fs, struct block_device* dev);

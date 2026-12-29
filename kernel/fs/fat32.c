@@ -1,6 +1,8 @@
 #include "fat32.h"
 #include "../drivers/ata.h"
 #include "../kprintf.h"
+#include "../drivers/rtc.h"
+#include "../../userland/libc/include/errno.h"
 
 static void fat32_format_name(const uint8_t name[11], char* out) {
     int o = 0;
@@ -142,6 +144,12 @@ int fat32_init(struct fat32_fs* fs, struct block_device* dev) {
     fs->fat_start_lba       = bpb->reserved_sectors;
     fs->data_start_lba      = bpb->reserved_sectors
                             + (uint32_t)bpb->num_fats * bpb->fat_size_32;
+    fs->num_fats            = bpb->num_fats;
+    fs->fat_size            = bpb->fat_size_32;
+    fs->total_clusters      = (bpb->total_sectors_32 - fs->data_start_lba)
+                            / bpb->sectors_per_cluster;
+    fs->fsinfo_lba          = (bpb->fs_info != 0 && bpb->fs_info != 0xFFFF) ? bpb->fs_info : 0;
+    fs->next_free           = 2;
 
     kprintf("fat32: OK. bytes/sec=%d sec/clus=%d fats=%d fatsize=%d\n",
             (int)bpb->bytes_per_sector, (int)bpb->sectors_per_cluster,
@@ -203,6 +211,8 @@ int fat32_find(const struct fat32_fs* fs, const char* name, struct fat32_file* o
                 if (fat_streq(pretty, name)) {
                     out->start_cluster = ((uint32_t)e->cluster_hi << 16) | e->cluster_lo;
                     out->size          = e->size;
+                    out->dir_lba = lba + s;
+                    out->dir_off  =  i * 32;
                     return 0;                                  // found it
                 }
             }
@@ -294,4 +304,160 @@ int fat32_read_at(const struct fat32_fs* fs, const struct fat32_file* file,
         }
     }
     return (int)done;
+}
+
+// ======================= writing =======================
+//
+// Order of updates, so that a crash part-way never damages data a file
+// already had: 1) allocate + link clusters, 2) write the data, 3) update
+// the directory entry (size) last. The worst a crash can leave is clusters
+// that are allocated but not counted in any size ("lost clusters", which
+// fsck reclaims).
+
+static uint32_t rd32(const uint8_t* p) {
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+static void wr32(uint8_t* p, uint32_t v) {
+    p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8); p[2] = (uint8_t)(v >> 16); p[3] = (uint8_t)(v >> 24);
+}
+
+// Set cluster's FAT entry to `value` in EVERY copy of the FAT: tools like
+// fsck compare the copies. The top 4 bits of an entry are reserved: keep them.
+static int fat32_set_entry(struct fat32_fs* fs, uint32_t cluster, uint32_t value) {
+    uint32_t off = cluster * 4;
+    uint8_t sector[ATA_SECTOR_SIZE];
+    for (uint32_t f = 0; f < fs->num_fats; f++) {
+        uint32_t lba = fs->fat_start_lba + f * fs->fat_size + off / ATA_SECTOR_SIZE;
+        if (block_read(fs->dev, lba, 1, sector) != 0) return -1;
+        uint8_t* e = sector + off % ATA_SECTOR_SIZE;
+        wr32(e, (rd32(e) & 0xF0000000) | (value & 0x0FFFFFFF));
+        if (block_write(fs->dev, lba, 1, sector) != 0) return -1;
+    }
+    return 0;
+}
+
+// Keep the FSInfo sector's free-cluster count right (fsck checks it).
+// 0xFFFFFFFF there means "unknown" and is left alone.
+static void fat32_fsinfo_adjust(struct fat32_fs* fs, int delta) {
+    if (!fs->fsinfo_lba) return;
+    uint8_t sector[ATA_SECTOR_SIZE];
+    if (block_read(fs->dev, fs->fsinfo_lba, 1, sector) != 0) return;
+    if (rd32(sector) != 0x41615252 || rd32(sector + 484) != 0x61417272) return;  // not FSInfo
+    uint32_t free = rd32(sector + 488);
+    if (free != 0xFFFFFFFF) wr32(sector + 488, free + (uint32_t)delta);
+    wr32(sector + 492, fs->next_free);              // hint: where free space starts
+    block_write(fs->dev, fs->fsinfo_lba, 1, sector);
+}
+
+// Find a free cluster (FAT entry 0), mark it end-of-chain and fill it with
+// zeros, so no old data from a deleted file can show up in this one.
+// Returns its number, or 0 if the disk is full / on an I/O error.
+static uint32_t fat32_alloc_cluster(struct fat32_fs* fs) {
+    uint32_t first = 2, last = fs->total_clusters + 1;
+    uint32_t c = (fs->next_free >= first && fs->next_free <= last) ? fs->next_free : first;
+    uint8_t sector[ATA_SECTOR_SIZE];
+    uint32_t loaded = 0xFFFFFFFF;                   // which FAT sector is in `sector`
+
+    for (uint32_t tries = 0; tries < fs->total_clusters; tries++, c++) {
+        if (c > last) c = first;                    // wrap around
+        uint32_t lba = fs->fat_start_lba + (c * 4) / ATA_SECTOR_SIZE;
+        if (lba != loaded) {
+            if (block_read(fs->dev, lba, 1, sector) != 0) return 0;
+            loaded = lba;
+        }
+        if ((rd32(sector + (c * 4) % ATA_SECTOR_SIZE) & 0x0FFFFFFF) != 0) continue;
+
+        if (fat32_set_entry(fs, c, 0x0FFFFFFF) != 0) return 0;      // end of chain
+        uint8_t zero[ATA_SECTOR_SIZE];
+        for (int i = 0; i < ATA_SECTOR_SIZE; i++) zero[i] = 0;
+        uint32_t data = fs->data_start_lba + (c - 2) * fs->sectors_per_cluster;
+        for (uint32_t s = 0; s < fs->sectors_per_cluster; s++)
+            if (block_write(fs->dev, data + s, 1, zero) != 0) return 0;
+
+        fs->next_free = c + 1;
+        fat32_fsinfo_adjust(fs, -1);
+        return c;
+    }
+    return 0;                                       // every cluster is in use
+}
+
+// Write the file's size, start cluster and modification time into its
+// directory entry. FAT stores time as packed fields, 2-second resolution.
+static int fat32_update_dirent(struct fat32_fs* fs, const struct fat32_file* file) {
+    uint8_t sector[ATA_SECTOR_SIZE];
+    if (block_read(fs->dev, file->dir_lba, 1, sector) != 0) return -1;
+    struct fat32_dirent* e = (struct fat32_dirent*)(sector + file->dir_off);
+    e->size       = file->size;
+    e->cluster_hi = (uint16_t)(file->start_cluster >> 16);
+    e->cluster_lo = (uint16_t)(file->start_cluster & 0xFFFF);
+
+    struct rtc_time t;
+    rtc_read(&t);
+    e->write_date  = (uint16_t)(((t.year - 1980) << 9) | (t.month << 5) | t.day);
+    e->write_time  = (uint16_t)((t.hour << 11) | (t.minute << 5) | (t.second / 2));
+    e->access_date = e->write_date;
+    return block_write(fs->dev, file->dir_lba, 1, sector);
+}
+
+int fat32_write_at(struct fat32_fs* fs, struct fat32_file* file,
+                   uint32_t offset, const uint8_t* buf, uint32_t n) {
+    if (offset > file->size) return -EINVAL;            // would leave a hole
+    if (n == 0) return 0;
+    uint64_t end = (uint64_t)offset + n;
+    if (end > 0xFFFFFFFFull) return -EFBIG;              // FAT32 files stop at 4 GB - 1
+
+    uint32_t cluster_bytes = fs->sectors_per_cluster * ATA_SECTOR_SIZE;
+    uint32_t need = (uint32_t)((end + cluster_bytes - 1) / cluster_bytes);
+
+    // 1. Make the cluster chain long enough for `end` bytes.
+    if (file->start_cluster == 0) {                      // empty file: no chain yet
+        uint32_t c = fat32_alloc_cluster(fs);
+        if (!c) return -ENOSPC;
+        file->start_cluster = c;
+        if (fat32_update_dirent(fs, file) != 0) return -EIO;   // so the cluster isn't lost
+    }
+    uint32_t cluster = file->start_cluster;
+    for (uint32_t have = 1; have < need; have++) {
+        uint32_t next = fat32_next_cluster(fs, cluster);
+        if (next < 2 || next >= FAT32_EOC) {             // chain ends here: extend it
+            next = fat32_alloc_cluster(fs);
+            if (!next) return -ENOSPC;
+            if (fat32_set_entry(fs, cluster, next) != 0) return -EIO;
+        }
+        cluster = next;
+    }
+
+    // 2. Copy the data in, sector by sector. A partly-covered sector is
+    //    read first so the bytes around the new ones are kept.
+    cluster = file->start_cluster;
+    for (uint32_t skip = offset / cluster_bytes; skip > 0; skip--)
+        cluster = fat32_next_cluster(fs, cluster);
+
+    uint32_t done = 0;
+    uint32_t pos  = offset % cluster_bytes;              // position inside the cluster
+    uint8_t sector[ATA_SECTOR_SIZE];
+    while (done < n) {
+        if (cluster < 2 || cluster >= FAT32_EOC) return -EIO;
+        uint32_t lba = fs->data_start_lba + (cluster - 2) * fs->sectors_per_cluster
+                     + pos / ATA_SECTOR_SIZE;
+        uint32_t in_sector = pos % ATA_SECTOR_SIZE;
+        uint32_t take = ATA_SECTOR_SIZE - in_sector;
+        if (take > n - done) take = n - done;
+
+        if (take < ATA_SECTOR_SIZE && block_read(fs->dev, lba, 1, sector) != 0) return -EIO;
+        for (uint32_t b = 0; b < take; b++) sector[in_sector + b] = buf[done + b];
+        if (block_write(fs->dev, lba, 1, sector) != 0) return -EIO;
+
+        done += take;
+        pos  += take;
+        if (pos == cluster_bytes) {
+            pos = 0;
+            if (done < n) cluster = fat32_next_cluster(fs, cluster);
+        }
+    }
+
+    // 3. Only now record the new size (and the time) in the directory.
+    if (end > file->size) file->size = (uint32_t)end;
+    if (fat32_update_dirent(fs, file) != 0) return -EIO;
+    return (int)n;
 }

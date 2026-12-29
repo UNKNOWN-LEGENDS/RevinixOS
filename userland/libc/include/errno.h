@@ -17,6 +17,8 @@ extern int errno;
 #define EISDIR       21
 #define EINVAL       22
 #define EMFILE       24
+#define EFBIG        27
+#define ENOSPC       28
 #define ENAMETOOLONG 36
 #define ENOSYS       38
 

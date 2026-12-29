@@ -10,6 +10,7 @@ struct vfs_file;   // forward decl
 struct vfs_ops {
     int (*read)(struct vfs_file* f, uint8_t* buf, uint32_t buf_size);
     int (*read_at)(struct vfs_file* f, uint32_t offset, uint8_t* buf, uint32_t n);
+    int (*write_at)(struct vfs_file* f, uint32_t offset, const uint8_t* buf, uint32_t n);
 };
 
 // An open-file handle (kernel-internal; not a userspace fd yet).
@@ -38,6 +39,10 @@ int vfs_read(struct vfs_file* f, uint8_t* buf, uint32_t buf_size);
 // Read up to n bytes starting at byte `offset`. Returns bytes read (0 at end
 // of file) or -1 on error.
 int vfs_read_at(struct vfs_file* f, uint32_t offset, uint8_t* buf, uint32_t n);
+
+// Write n bytes at byte `offset` (at most the file's size), growing the file
+// if needed. Returns n or -errno. f->size follows the file as it grows.
+int vfs_write_at(struct vfs_file* f, uint32_t offset, const uint8_t* buf, uint32_t n);
 
 // The index-th entry of the mounted filesystem's root directory. Returns 1
 // and fills *out, 0 past the last entry, -1 on error / nothing mounted.

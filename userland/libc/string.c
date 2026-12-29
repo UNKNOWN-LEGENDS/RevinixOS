@@ -78,6 +78,8 @@ const char* strerror(int err) {
         case EISDIR:       return "is a directory";
         case EINVAL:       return "invalid argument";
         case EMFILE:       return "too many open files";
+        case EFBIG:        return "file too large";
+        case ENOSPC:       return "no space left one device";
         case ENAMETOOLONG: return "name too long";
         case ENOSYS:       return "not implemented";
         default:           return "unknown error";

@@ -13,9 +13,15 @@ static int fat32_backend_read(struct vfs_file* f, uint8_t* buf, uint32_t buf_siz
 static int fat32_backend_read_at(struct vfs_file* f, uint32_t offset, uint8_t* buf, uint32_t n) {
     return fat32_read_at(&mounted_fs, &f->fat, offset, buf, n);
 }
+static int fat32_backend_write_at(struct vfs_file* f, uint32_t offset, const uint8_t* buf, uint32_t n) {
+    int r = fat32_write_at(&mounted_fs, &f->fat, offset, buf, n);
+    f->size = f->fat.size;                  // the file may have grown
+    return r;
+}
 static const struct vfs_ops fat32_ops = {
-    .read    = fat32_backend_read,
-    .read_at = fat32_backend_read_at,
+    .read     = fat32_backend_read,
+    .read_at  = fat32_backend_read_at,
+    .write_at = fat32_backend_write_at,
 };
 
 void vfs_mount(const struct fat32_fs* fs) {
@@ -48,6 +54,11 @@ int vfs_read(struct vfs_file* f, uint8_t* buf, uint32_t buf_size) {
 int vfs_read_at(struct vfs_file* f, uint32_t offset, uint8_t* buf, uint32_t n) {
     if (!f->valid || !f->ops || !f->ops->read_at) return -1;
     return f->ops->read_at(f, offset, buf, n);
+}
+
+int vfs_write_at(struct vfs_file* f, uint32_t offset, const uint8_t* buf, uint32_t n) {
+    if (!f->valid || !f->ops || !f->ops->write_at) return -1;
+    return f->ops->write_at(f, offset, buf, n);
 }
 
 int vfs_readdir(uint32_t index, struct fat32_entry* out) {

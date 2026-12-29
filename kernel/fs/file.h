@@ -17,6 +17,7 @@ struct file {
     struct vfs_file vf;         // FILE_VFS only
     uint32_t        offset;     // FILE_VFS: next byte read() returns
                                 // FILE_DIR: next entry readdir() returns
+    int flags;
 };
 
 // Give a new process its standard fds: 0, 1, 2 -> the console. Others empty.

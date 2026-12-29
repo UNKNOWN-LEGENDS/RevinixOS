@@ -19,16 +19,44 @@
 extern void syscall_entry(void);
 void set_gate_external(int vec, void* handler, uint8_t type_attr);
 
-// SYS_WRITE(fd, buf, count): write `count` bytes from the user buffer to fd.
-// Only console fds can be written (files are read-only until FAT32 write).
-// Returns bytes written, -EBADF for a closed or read-only fd, or -EFAULT if
-// any byte of the buffer isn't valid user memory (nothing printed then).
 #define WRITE_MAX   (1024 * 1024)      // one call may print at most 1 MB
 #define WRITE_CHUNK 256
 
+// write() to a file: copy the program's bytes in chunk by chunk and hand each 
+// chunk to the filesystem at the file's offset. O_APPEND jumps to the end first.
+// Returns bytes written, or -errno if nothing was written.
+#define FILE_CHUNK 512
+
+static int64_t file_write(struct file* f, uint64_t ubuf, uint64_t count) {
+    if ((f->flags & O_ACCMODE) == O_RDONLY) return -EBADF;     // not open for writing
+    if (count > WRITE_MAX) return -EINVAL;
+    if (!user_range_ok(ubuf, count, 0)) return -EFAULT;     // check it all before writing any
+    if (f->flags & O_APPEND) f->offset = f->vf.size;
+
+    uint8_t kbuf[FILE_CHUNK];
+    uint64_t done = 0;
+    while (done < count) {
+        uint32_t n = (count - done > FILE_CHUNK) ? FILE_CHUNK : (uint32_t)(count - done);
+        if (copy_from_user(kbuf, ubuf + done, n) != 0)
+            return done ? (int64_t)done : -EFAULT;
+        int r = vfs_write_at(&f->vf, f->offset, kbuf, n);
+        if (r < 0) return done ? (int64_t)done : (r == -1 ? -EIO : r);
+        f->offset += (uint32_t)r;
+        done += (uint64_t)r;
+    }
+    return (int64_t)done;
+}
+
+// SYS_WRITE(fd, buf, count): write `count` bytes from the user buffer to fd:
+// the console, or a file opened with O_WRONLY / O_RDWR.
+// Returns bytes written, -EBADF for a closed or read-only fd, -EISDIR, or
+// -EFAULT if any byte of the buffer isn't valid user memory (nothing written).
+
 static int64_t sys_write(uint64_t fd, uint64_t ubuf, uint64_t count) {
     struct file* f = fd_get(sched_current()->fds, (int64_t)fd);
-    if (!f || f->kind != FILE_CONSOLE) return -EBADF;
+    if (!f) return -EBADF;
+    if (f->kind == FILE_DIR) return -EISDIR;
+    if (f->kind == FILE_VFS) return file_write(f, ubuf, count);
     if (count > WRITE_MAX) return -EINVAL;
     if (!user_range_ok(ubuf, count, 0)) return -EFAULT;   // check it all before printing any
 
@@ -45,8 +73,8 @@ static int64_t sys_write(uint64_t fd, uint64_t ubuf, uint64_t count) {
     return (int64_t)done;
 }
 
-// SYS_OPEN(path, flags): open a file in the root directory, read-only.
-// Returns the new fd, or -ENOENT / -EFAULT / -ENAMETOOLONG / -EMFILE / -EINVAL.
+// SYS_OPEN(path, flags): open a file in the root directory for reading
+// (O_RDONLY), writing (O_WRONLY) or both (O_RDWR), optionally O_APPEND.
 #define PATH_MAX 64
 
 // Accept "/NAME.EXT" and lowercase: FAT short names are uppercase and
@@ -60,7 +88,9 @@ static char* fat_name(char* path) {
 }
 
 static int64_t sys_open(uint64_t upath, uint64_t flags) {
-    if (flags & ~(uint64_t)O_DIRECTORY) return -EINVAL;
+    if ((flags & O_ACCMODE) == O_ACCMODE) return -EINVAL;           // 3 isn't a mode
+    if (flags & ~(uint64_t)(O_ACCMODE | O_APPEND | O_DIRECTORY))    // O_CREAT etc.:
+        return -EINVAL;                                             // not yet
 
     char path[PATH_MAX];
     int len = strncpy_from_user(path, upath, PATH_MAX);
@@ -76,6 +106,11 @@ static int64_t sys_open(uint64_t upath, uint64_t flags) {
         kfree(f);
         return -ENOTDIR;
     }
+    if (f->kind == FILE_DIR && (flags & O_ACCMODE) != O_RDONLY) {   // no writing to "/"
+        kfree(f);
+        return -EISDIR;
+    }
+    f->flags = (int)flags;
 
     int fd = fd_install(sched_current()->fds, f);
     if (fd < 0) kfree(f);                  // table full: don't leak the file
@@ -131,6 +166,7 @@ static int64_t sys_read(uint64_t fd, uint64_t ubuf, uint64_t count) {
     if (!f) return -EBADF;
     if (f->kind == FILE_CONSOLE) return console_read(ubuf, count);
     if (f->kind == FILE_DIR) return -EISDIR;                // use readdir
+    if ((f->flags & O_ACCMODE) == O_WRONLY) return -EBADF;  // opened write-only
     if (count > WRITE_MAX) count = WRITE_MAX;
     if (!user_range_ok(ubuf, count, 1)) return -EFAULT;     // must be WRITABLE
 
