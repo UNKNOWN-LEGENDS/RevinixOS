@@ -13,6 +13,7 @@ typedef int pid_t;
 ssize_t read(int fd, void* buf, size_t count);
 ssize_t write(int fd, const void* buf, size_t count);
 int     close(int fd);
+int     unlink(const char* path);       //delete a file
 
 // The heap: brk() sets its end, sbrk() moves it by `increment` bytes and
 // returns the OLD end (so sbrk(0) tells you where it is). Usually you want

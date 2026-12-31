@@ -385,6 +385,7 @@ static uint32_t fat32_alloc_cluster(struct fat32_fs* fs) {
 // directory entry. FAT stores time as packed fields, 2-second resolution.
 static int fat32_update_dirent(struct fat32_fs* fs, const struct fat32_file* file) {
     uint8_t sector[ATA_SECTOR_SIZE];
+    if (!file->dir_lba) return 0;           // deleted while open: it has no entry now
     if (block_read(fs->dev, file->dir_lba, 1, sector) != 0) return -1;
     struct fat32_dirent* e = (struct fat32_dirent*)(sector + file->dir_off);
     e->size       = file->size;
@@ -554,16 +555,7 @@ int fat32_create(struct fat32_fs* fs, const char* name, struct fat32_file* out) 
     return 0;
 }
 
-int fat32_truncate(struct fat32_fs* fs, struct fat32_file* file) {
-    uint32_t cluster = file->start_cluster;
-
-    // Directory entry first (size 0, no clusters), THEN free the chain: a
-    // crash in between leaves lost clusters, never a file pointing at
-    // clusters that are free (and might go to another file).
-    file->start_cluster = 0;
-    file->size = 0;
-    if (fat32_update_dirent(fs, file) != 0) return -EIO;
-
+int fat32_free_chain(struct fat32_fs* fs, uint32_t cluster) {
     int freed = 0;
     for (uint32_t n = 0; cluster >= 2 && cluster < FAT32_EOC && n < fs->total_clusters; n++) {
         uint32_t next = fat32_next_cluster(fs, cluster);
@@ -573,5 +565,30 @@ int fat32_truncate(struct fat32_fs* fs, struct fat32_file* file) {
         cluster = next;
     }
     fat32_fsinfo_adjust(fs, freed);
+    return 0;
+}
+
+int fat32_truncate(struct fat32_fs* fs, struct fat32_file* file) {
+    uint32_t cluster = file->start_cluster;
+
+    // Directory entry first (size 0, no clusters), THEN free the chain: a
+    // crash in between leaves lost clusters, never a file pointing at
+    // clusters that are free (and might go to another file).
+    file->start_cluster = 0;
+    file->size = 0;
+    if (fat32_update_dirent(fs, file) != 0) return -EIO;
+    return fat32_free_chain(fs, cluster);
+}
+
+int fat32_remove_entry(struct fat32_fs* fs, struct fat32_file* file) {
+    uint8_t sector[ATA_SECTOR_SIZE];
+    if (!file->dir_lba) return 0;                        // already has no name
+    if (block_read(fs->dev, file->dir_lba, 1, sector) != 0) return -EIO;
+    struct fat32_dirent* e = (struct fat32_dirent*)(sector + file->dir_off);
+    if (e->attr & FAT_ATTR_DIRECTORY) return -EISDIR;    // directories: not this way
+    e->name[0] = DIRENT_DELETED;                         // the slot is free again
+    if (block_write(fs->dev, file->dir_lba, 1, sector) != 0) return -EIO;
+    file->dir_lba = 0;                                   // no entry to update any more
+    file->dir_off = 0;
     return 0;
 }

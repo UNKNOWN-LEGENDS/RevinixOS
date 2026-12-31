@@ -15,6 +15,7 @@
 #define SYS_SPAWN 11
 #define SYS_WAIT 12
 #define SYS_READDIR 13
+#define SYS_UNLINK 14
 
 // Raw syscall: rax = number, rdi/rsi/rdx = arguments, result in rax
 // (negative = -errno). The kernel preserves every other register.

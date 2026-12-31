@@ -31,7 +31,7 @@ static int64_t file_write(struct file* f, uint64_t ubuf, uint64_t count) {
     if ((f->flags & O_ACCMODE) == O_RDONLY) return -EBADF;     // not open for writing
     if (count > WRITE_MAX) return -EINVAL;
     if (!user_range_ok(ubuf, count, 0)) return -EFAULT;     // check it all before writing any
-    if (f->flags & O_APPEND) f->offset = f->vf.size;
+    if (f->flags & O_APPEND) f->offset = vfs_size(&f->vf);  // the end as everyone sees it
 
     uint8_t kbuf[FILE_CHUNK];
     uint64_t done = 0;
@@ -406,6 +406,18 @@ static int64_t sys_readdir(uint64_t fd, uint64_t uent) {
     return 1;
 }
 
+// SYS_UNLINK(path): delete a file. Programs that still have it open keep
+// reading and writing it; its space is freed when the last one closes it.
+// Returns 0, or -ENOENT / -EISDIR / -EFAULT / -ENAMETOOLONG / -EIO.
+static int64_t sys_unlink(uint64_t upath) {
+    char path[PATH_MAX];
+    int len = strncpy_from_user(path, upath, PATH_MAX);
+    if (len < 0) return len;
+    char* name = fat_name(path);
+    if (name[0] == '\0' || (name[0] == '.' && name[1] == '\0')) return -EISDIR;   // "/"
+    return vfs_unlink(name);
+}
+
 // The C dispatcher. Reads the syscall number and args from the saved frame,
 // and writes the return value back into the frame's rax slot.
 void syscall_dispatch(struct interrupt_frame* frame) {
@@ -455,6 +467,9 @@ void syscall_dispatch(struct interrupt_frame* frame) {
             break;
         case SYS_READDIR:
             ret = sys_readdir(a1, a2);
+            break;
+        case SYS_UNLINK:
+            ret = sys_unlink(a1);
             break;
         default:
             ret = -ENOSYS;

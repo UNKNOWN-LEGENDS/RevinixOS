@@ -30,6 +30,10 @@ int close(int fd) {
     return (int)check(__syscall3(SYS_CLOSE, fd, 0, 0));
 }
 
+int unlink(const char* path) {
+    return (int)check(__syscall3(SYS_UNLINK, (long)path, 0, 0));
+}
+
 // The current program break, cached so sbrk() doesn't need to ask each time.
 static char* cur_brk = 0;
 

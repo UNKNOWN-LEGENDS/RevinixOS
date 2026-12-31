@@ -16,6 +16,7 @@
 #define SYS_SPAWN 11
 #define SYS_WAIT 12
 #define SYS_READDIR 13
+#define SYS_UNLINK 14
 
 #define O_RDONLY    0         // open() access modes (Linux values)
 #define O_WRONLY    1
@@ -46,6 +47,7 @@ struct dirent_abi {
 #define ENOENT 2        // no such file
 #define EIO 5           // disk error
 #define ENOMEM 12       // out of memory
+#define ENFILE 23       // too many open files in the whole system
 #define EMFILE 24       // too many open files (fd table full)
 #define ENAMETOOLONG 36 // path too long
 #define ENOSYS 38       // no such syscall / not implemented

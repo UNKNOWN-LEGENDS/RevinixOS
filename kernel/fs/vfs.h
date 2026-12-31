@@ -4,6 +4,7 @@
 #include "fat32.h"
 
 struct vfs_file;   // forward decl
+struct vfs_node;   // shared state of a file programs have open (vfs.c)
 
 // Per-filesystem operations. Today only FAT32 fills this in; a second
 // filesystem would provide its own table and callers wouldn't change.
@@ -20,6 +21,9 @@ struct vfs_file {
     int valid;                   // 0 until vfs_open succeeds
     // backend-specific location; for FAT32, the start cluster:
     struct fat32_file fat;
+    // While a program has the file open: the one copy of its state that all
+    // its opens share (see vfs_hold). NULL for the kernel's own quick reads.
+    struct vfs_node* node;
 };
 
 // Mount the (single) filesystem the VFS serves. Call once at boot.
@@ -50,6 +54,21 @@ int vfs_create(const char* name, struct vfs_file* out);
 
 // Cut an open file to 0 bytes, freeing its space. Returns 0 or -1.
 int vfs_truncate(struct vfs_file* f);
+
+// Join the table of open files: from now on f shares its size and clusters
+// with every other open of the same file. Returns 0, or -1 if the table is full.
+int vfs_hold(struct vfs_file* f);
+
+// Leave it again (on close). The last close of a deleted file frees its clusters.
+void vfs_release(struct vfs_file* f);
+
+// The file's current size, as all opens of it see it.
+uint32_t vfs_size(struct vfs_file* f);
+
+// Delete the file `name`. If programs still have it open it lives on without
+// a name, and its space is freed at the last close (as on Unix).
+// Returns 0, or -ENOENT, -EISDIR, -EIO.
+int vfs_unlink(const char* name);
 
 // The index-th entry of the mounted filesystem's root directory. Returns 1
 // and fills *out, 0 past the last entry, -1 on error / nothing mounted.

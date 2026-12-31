@@ -78,6 +78,7 @@ const char* strerror(int err) {
         case ENOTDIR:      return "not a directory";
         case EISDIR:       return "is a directory";
         case EINVAL:       return "invalid argument";
+        case ENFILE:       return "too many open files in the system";
         case EMFILE:       return "too many open files";
         case EFBIG:        return "file too large";
         case ENOSPC:       return "no space left one device";

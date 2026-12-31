@@ -97,7 +97,7 @@ int fat32_dir_entry(const struct fat32_fs* fs, uint32_t index, struct fat32_entr
 struct fat32_file {
     uint32_t start_cluster;   // first cluster of the file's data (0 = empty file)
     uint32_t size;            // exact file size in bytes
-    uint32_t dir_lba;         // where its directory entry is: sector...
+    uint32_t dir_lba;         // where its directory entry is: sector (0 = deleted)...
     uint32_t dir_off;         // ...and byte offset inside it (to update size etc.)
 };
 
@@ -131,6 +131,15 @@ int fat32_create(struct fat32_fs* fs, const char* name, struct fat32_file* out);
 
 // Cut the file to 0 bytes and give all its clusters back. Returns 0 or -EIO.
 int fat32_truncate(struct fat32_fs* fs, struct fat32_file* file);
+
+// Give a whole cluster chain back, starting at `cluster` (0 = nothing to do).
+// Returns 0 or -EIO.
+int fat32_free_chain(struct fat32_fs* fs, uint32_t cluster);
+
+// Remove the file's directory entry: it no longer has a name. Its clusters
+// are NOT freed here (fat32_free_chain does that), and file->dir_lba becomes
+// 0 so nothing writes to the old slot again. Returns 0, -EISDIR or -EIO.
+int fat32_remove_entry(struct fat32_fs* fs, struct fat32_file* file);
 
 // Read + validate the boot sector, fill in geometry. Returns 0 on success.
 int fat32_init(struct fat32_fs* fs, struct block_device* dev);

@@ -274,7 +274,7 @@ disk.img: userland/hello.elf userland/ptrtest.elf userland/ssetest.elf \
 		  userland/spawntest.elf userland/args.elf userland/argtest.elf \
 		  userland/ls.elf userland/dirtest.elf userland/shell.elf \
 		  userland/wrtest.elf userland/notes.txt userland/scratch.dat \
-		  userland/crtest.elf
+		  userland/crtest.elf userland/rm.elf userland/rmtest.elf
 	qemu-img create -f raw disk.img 16M
 	mkfs.vfat -F 32 -n REVINIX disk.img
 	mcopy -i disk.img userland/hello.elf ::/HELLO.ELF
@@ -303,6 +303,8 @@ disk.img: userland/hello.elf userland/ptrtest.elf userland/ssetest.elf \
 	mcopy -i disk.img userland/notes.txt ::/NOTES.TXT
 	mcopy -i disk.img userland/scratch.dat ::/SCRATCH.DAT
 	mcopy -i disk.img userland/crtest.elf ::/CRTEST.ELF
+	mcopy -i disk.img userland/rm.elf ::/RM.ELF
+	mcopy -i disk.img userland/rmtest.elf ::/RMTEST.ELF
 
 myos.iso: $(ISO_DIR)/boot/kernel.bin disk.img
 	cp disk.img $(ISO_DIR)/boot/disk.img

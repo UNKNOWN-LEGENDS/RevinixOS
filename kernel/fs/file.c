@@ -12,7 +12,9 @@ void fd_table_init(struct file** fds) {
 }
 
 static void file_release(struct file* f) {
-    if (f && f != &console) kfree(f);
+    if (!f || f == &console) return;
+    if (f->kind == FILE_VFS) vfs_release(&f->vf);   // leave the open-file table
+    kfree(f);
 }
 
 void fd_table_close_all(struct file** fds) {
@@ -57,6 +59,12 @@ struct file* file_open(const char* name, int* err) {
         return 0;
     }
     f->kind = FILE_VFS;
+
+    if (vfs_hold(&f->vf) != 0) {                 // share state with other opens
+        kfree(f);
+        *err = -ENFILE;
+        return 0;
+    }
     return f;
 }
 
@@ -70,6 +78,12 @@ struct file* file_create(const char* name, int* err) {
         return 0;
     }
     f->kind   = FILE_VFS;
+
+    if (vfs_hold(&f->vf) != 0) {
+        kfree(f);
+        *err = -ENFILE;
+        return 0;
+    }
     f->offset = 0;
     return f;
 }
