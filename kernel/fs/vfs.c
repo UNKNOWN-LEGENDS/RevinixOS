@@ -61,6 +61,24 @@ int vfs_write_at(struct vfs_file* f, uint32_t offset, const uint8_t* buf, uint32
     return f->ops->write_at(f, offset, buf, n);
 }
 
+int vfs_create(const char* name, struct vfs_file* out) {
+    out->valid = 0;
+    if (!mounted) return -1;
+    int r = fat32_create(&mounted_fs, name, &out->fat);
+    if (r != 0) return r;
+    out->ops   = &fat32_ops;
+    out->size  = 0;
+    out->valid = 1;
+    return 0;
+}
+
+int vfs_truncate(struct vfs_file* f) {
+    if (!f->valid) return -1;
+    if (fat32_truncate(&mounted_fs, &f->fat) != 0) return -1;
+    f->size = 0;
+    return 0;
+}
+
 int vfs_readdir(uint32_t index, struct fat32_entry* out) {
     if (!mounted) return -1;
     return fat32_dir_entry(&mounted_fs, index, out);

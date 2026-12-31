@@ -21,6 +21,9 @@
 #define O_WRONLY    1
 #define O_RDWR      2
 #define O_ACCMODE   3         // mask for the three above
+#define O_CREAT     0x40      // create the file if it doesn't exist
+#define O_EXCL      0x80      // with O_CREAT: fail with EEXIST if it does
+#define O_TRUNC     0x200     // cut an existing file to 0 bytes (needs write access)
 #define O_APPEND    0x400     // every write() goes to the end of the file
 
 #define O_DIRECTORY 0x10000   // fail with ENOTDIR unless it's a directory (Linux value)
@@ -41,6 +44,8 @@ struct dirent_abi {
 #define EFAULT 14       // bad address
 #define EINVAL 22       // invalid argument
 #define ENOENT 2        // no such file
+#define EIO 5           // disk error
+#define ENOMEM 12       // out of memory
 #define EMFILE 24       // too many open files (fd table full)
 #define ENAMETOOLONG 36 // path too long
 #define ENOSYS 38       // no such syscall / not implemented

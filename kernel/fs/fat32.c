@@ -461,3 +461,117 @@ int fat32_write_at(struct fat32_fs* fs, struct fat32_file* file,
     if (fat32_update_dirent(fs, file) != 0) return -EIO;
     return (int)n;
 }
+
+// ======================= creating and truncating =======================
+
+// "notes.txt" -> "NOTES   TXT" (the 11 bytes a directory entry stores).
+// Short names only: 1-8 characters, optionally a dot and 1-3 more, from the
+// set FAT allows. Lowercase is uppercased. Returns 0 or -EINVAL / -ENAMETOOLONG.
+static int fat32_make_83(const char* name, uint8_t out[11]) {
+    static const char extra[] = "!#$%&'()-@^_`{}~";    // allowed besides A-Z 0-9
+    for (int i = 0; i < 11; i++) out[i] = ' ';
+
+    int part = 0, len = 0;                               // part 0 = base, 1 = extension
+    for (const char* p = name; *p; p++) {
+        char c = *p;
+        if (c == '.') {
+            if (part == 1 || len == 0) return -EINVAL;   // two dots, or ".TXT"
+            part = 1; len = 0;
+            continue;
+        }
+        if (c >= 'a' && c <= 'z') c = (char)(c - 'a' + 'A');
+        int ok = (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9');
+        for (const char* x = extra; !ok && *x; x++) if (c == *x) ok = 1;
+        if (!ok) return -EINVAL;                         // space, '/', '*', ...
+        if (len == (part == 0 ? 8 : 3)) return -ENAMETOOLONG;
+        out[(part == 0 ? 0 : 8) + len++] = (uint8_t)c;
+    }
+    if (out[0] == ' ' || (part == 1 && len == 0)) return -EINVAL;   // "" or "NAME."
+    return 0;
+}
+
+static void fat32_stamp(uint16_t* date, uint16_t* time) {
+    struct rtc_time t;
+    rtc_read(&t);
+    *date = (uint16_t)(((t.year - 1980) << 9) | (t.month << 5) | t.day);
+    *time = (uint16_t)((t.hour << 11) | (t.minute << 5) | (t.second / 2));
+}
+
+int fat32_create(struct fat32_fs* fs, const char* name, struct fat32_file* out) {
+    uint8_t raw[11];
+    int err = fat32_make_83(name, raw);
+    if (err) return err;
+    if (fat32_find(fs, name, out) == 0) return -EEXIST;
+
+    // Find a free slot in the root directory: a deleted entry, or the end
+    // marker (everything after it is free too). No slot: grow the directory.
+    uint32_t cluster = fs->root_cluster, last = cluster;
+    uint32_t slot_lba = 0, slot_off = 0;
+    uint8_t sector[ATA_SECTOR_SIZE];
+    int guard = 0;
+    while (!slot_lba && cluster >= 2 && cluster < FAT32_EOC) {
+        uint32_t lba = fs->data_start_lba + (cluster - 2) * fs->sectors_per_cluster;
+        for (uint32_t s = 0; s < fs->sectors_per_cluster && !slot_lba; s++) {
+            if (block_read(fs->dev, lba + s, 1, sector) != 0) return -EIO;
+            for (uint32_t i = 0; i < ATA_SECTOR_SIZE / 32; i++) {
+                uint8_t first = sector[i * 32];
+                if (first == DIRENT_END || first == DIRENT_DELETED) {
+                    slot_lba = lba + s;
+                    slot_off = i * 32;
+                    break;
+                }
+            }
+        }
+        last = cluster;
+        cluster = fat32_next_cluster(fs, cluster);
+        if (++guard >= 64) return -ENOSPC;               // readers stop at 64 clusters
+    }
+    if (!slot_lba) {                                     // every slot used: add a cluster
+        uint32_t c = fat32_alloc_cluster(fs);            // (zeroed = all end markers)
+        if (!c) return -ENOSPC;
+        if (fat32_set_entry(fs, last, c) != 0) return -EIO;
+        slot_lba = fs->data_start_lba + (c - 2) * fs->sectors_per_cluster;
+        slot_off = 0;
+    }
+
+    // Fill in the entry: an empty file has no clusters (start cluster 0).
+    if (block_read(fs->dev, slot_lba, 1, sector) != 0) return -EIO;
+    struct fat32_dirent* e = (struct fat32_dirent*)(sector + slot_off);
+    uint8_t* b = (uint8_t*)e;
+    for (int i = 0; i < 32; i++) b[i] = 0;
+    for (int i = 0; i < 11; i++) e->name[i] = raw[i];
+    e->attr = 0x20;                                      // ARCHIVE: a normal file
+    uint16_t date, time;
+    fat32_stamp(&date, &time);
+    e->create_date = e->write_date = e->access_date = date;
+    e->create_time = e->write_time = time;
+    if (block_write(fs->dev, slot_lba, 1, sector) != 0) return -EIO;
+
+    out->start_cluster = 0;
+    out->size          = 0;
+    out->dir_lba       = slot_lba;
+    out->dir_off       = slot_off;
+    return 0;
+}
+
+int fat32_truncate(struct fat32_fs* fs, struct fat32_file* file) {
+    uint32_t cluster = file->start_cluster;
+
+    // Directory entry first (size 0, no clusters), THEN free the chain: a
+    // crash in between leaves lost clusters, never a file pointing at
+    // clusters that are free (and might go to another file).
+    file->start_cluster = 0;
+    file->size = 0;
+    if (fat32_update_dirent(fs, file) != 0) return -EIO;
+
+    int freed = 0;
+    for (uint32_t n = 0; cluster >= 2 && cluster < FAT32_EOC && n < fs->total_clusters; n++) {
+        uint32_t next = fat32_next_cluster(fs, cluster);
+        if (fat32_set_entry(fs, cluster, 0) != 0) return -EIO;   // 0 = free
+        if (cluster < fs->next_free) fs->next_free = cluster;    // reuse it soon
+        freed++;
+        cluster = next;
+    }
+    fat32_fsinfo_adjust(fs, freed);
+    return 0;
+}

@@ -74,7 +74,11 @@ static int64_t sys_write(uint64_t fd, uint64_t ubuf, uint64_t count) {
 }
 
 // SYS_OPEN(path, flags): open a file in the root directory for reading
-// (O_RDONLY), writing (O_WRONLY) or both (O_RDWR), optionally O_APPEND.
+// (O_RDONLY), writing (O_WRONLY) or both (O_RDWR). Extra flags: O_CREAT
+// (make it if missing), O_EXCL (with O_CREAT: it must not exist yet),
+// O_TRUNC (empty it first), O_APPEND, O_DIRECTORY.
+// Returns the new fd, or -ENOENT / -EEXIST / -EISDIR / -ENOTDIR / -EFAULT /
+// -ENAMETOOLONG / -EMFILE / -ENOSPC / -EIO / -EINVAL.
 #define PATH_MAX 64
 
 // Accept "/NAME.EXT" and lowercase: FAT short names are uppercase and
@@ -88,9 +92,11 @@ static char* fat_name(char* path) {
 }
 
 static int64_t sys_open(uint64_t upath, uint64_t flags) {
-    if ((flags & O_ACCMODE) == O_ACCMODE) return -EINVAL;           // 3 isn't a mode
-    if (flags & ~(uint64_t)(O_ACCMODE | O_APPEND | O_DIRECTORY))    // O_CREAT etc.:
-        return -EINVAL;                                             // not yet
+    uint64_t mode = flags & O_ACCMODE;
+    if (mode == O_ACCMODE) return -EINVAL;                          // 3 isn't a mode
+    if (flags & ~(uint64_t)(O_ACCMODE | O_CREAT | O_EXCL | O_TRUNC | O_APPEND | O_DIRECTORY))
+        return -EINVAL;                                             // unknown flag
+    if ((flags & O_TRUNC) && mode == O_RDONLY) return -EINVAL;      // can't empty it read-only
 
     char path[PATH_MAX];
     int len = strncpy_from_user(path, upath, PATH_MAX);
@@ -100,6 +106,12 @@ static int64_t sys_open(uint64_t upath, uint64_t flags) {
 
     int err = 0;
     struct file* f = file_open(name, &err);
+    if (!f && err == -ENOENT && (flags & O_CREAT)) {
+        f = file_create(name, &err);        // didnt exist: make it
+    } else if (f && (flags & O_CREAT) && (flags & O_EXCL)) {
+        kfree(f);               //had to be new, but exists
+        return -EEXIST;
+    }
     if (!f) return err;
 
     if ((flags & O_DIRECTORY) && f->kind != FILE_DIR) {   // opendir() of a file
@@ -109,6 +121,11 @@ static int64_t sys_open(uint64_t upath, uint64_t flags) {
     if (f->kind == FILE_DIR && (flags & O_ACCMODE) != O_RDONLY) {   // no writing to "/"
         kfree(f);
         return -EISDIR;
+    }
+    if ((flags & O_TRUNC) && f->kind == FILE_VFS && f->vf.size > 0 &&
+        vfs_truncate(&f->vf) != 0) {
+        kfree(f);
+        return -EIO;
     }
     f->flags = (int)flags;
 

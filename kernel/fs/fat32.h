@@ -124,6 +124,14 @@ int fat32_has_label(struct block_device* dev, const char* label);
 int fat32_write_at(struct fat32_fs* fs, struct fat32_file* file,
                    uint32_t offset, const uint8_t* buf, uint32_t n);
 
+// Create an empty file `name` ("NAME.EXT", 8.3 only) in the root directory
+// and fill *out for it. Returns 0, or -EEXIST, -EINVAL (bad character),
+// -ENAMETOOLONG (not 8.3), -ENOSPC (directory can't grow), -EIO.
+int fat32_create(struct fat32_fs* fs, const char* name, struct fat32_file* out);
+
+// Cut the file to 0 bytes and give all its clusters back. Returns 0 or -EIO.
+int fat32_truncate(struct fat32_fs* fs, struct fat32_file* file);
+
 // Read + validate the boot sector, fill in geometry. Returns 0 on success.
 int fat32_init(struct fat32_fs* fs, struct block_device* dev);
 

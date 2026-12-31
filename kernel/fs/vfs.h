@@ -44,6 +44,13 @@ int vfs_read_at(struct vfs_file* f, uint32_t offset, uint8_t* buf, uint32_t n);
 // if needed. Returns n or -errno. f->size follows the file as it grows.
 int vfs_write_at(struct vfs_file* f, uint32_t offset, const uint8_t* buf, uint32_t n);
 
+// Create an empty file and open it into *out. Returns 0 or -errno
+// (-EEXIST, -EINVAL, -ENAMETOOLONG, -ENOSPC, -EIO).
+int vfs_create(const char* name, struct vfs_file* out);
+
+// Cut an open file to 0 bytes, freeing its space. Returns 0 or -1.
+int vfs_truncate(struct vfs_file* f);
+
 // The index-th entry of the mounted filesystem's root directory. Returns 1
 // and fills *out, 0 past the last entry, -1 on error / nothing mounted.
 int vfs_readdir(uint32_t index, struct fat32_entry* out);

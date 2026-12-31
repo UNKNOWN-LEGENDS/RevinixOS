@@ -36,4 +36,8 @@ int  fd_close(struct file** fds, int64_t fd);
 // a new struct file, or NULL (*err = -ENOENT if not found).
 struct file* file_open(const char* name, int* err);
 
+// Create a new, empty file and open it. Returns NULL with *err = -errno
+// (-EEXIST, -EINVAL, -ENAMETOOLONG, -ENOSPC, -EIO) if that fails.
+struct file* file_create(const char* name, int* err);
+
 #endif

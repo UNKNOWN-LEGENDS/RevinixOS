@@ -59,3 +59,17 @@ struct file* file_open(const char* name, int* err) {
     f->kind = FILE_VFS;
     return f;
 }
+
+struct file* file_create(const char* name, int* err) {
+    struct file* f = (struct file*)kmalloc(sizeof(struct file));
+    if (!f) { *err = -ENOMEM; return 0; }
+    int r = vfs_create(name, &f->vf);
+    if (r != 0) {
+        kfree(f);
+        *err = (r == -1) ? -EIO : r;
+        return 0;
+    }
+    f->kind   = FILE_VFS;
+    f->offset = 0;
+    return f;
+}
